@@ -1,0 +1,27 @@
+# general
+/data/raw/
+/data/processed/
+/local/
+/logs/
+/outputs/
+/.env
+/results/
+
+# Python
+__pycache__/
+*.egg-info/
+*.pytest_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# environments
+envs/
+.venv
+
+# workspace settings
+.vscode
+
+# R
+.Rhistory
+.DS_Store
