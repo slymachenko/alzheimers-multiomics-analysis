@@ -9,7 +9,6 @@
 ```bash
 conda env create -f environment.yml
 conda activate alzheimers
-Rscript -e "IRkernel::installspec(name='alz-r', displayname='R (alzheimers)')"
 ```
 
 ## Structure
