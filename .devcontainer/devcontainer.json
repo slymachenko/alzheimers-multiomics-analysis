@@ -1,0 +1,26 @@
+{
+    "name": "R Project",
+    "image": "ghcr.io/rocker-org/devcontainer/tidyverse:4.5",
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "REditorSupport.r",
+                "mikesali.radian",
+                "quarto.quarto",
+                "Posit.air-vscode"
+            ],
+            "settings": {
+                "r.plot.useHttpgd": true, // Redirects plots to a VS Code interactive tab
+                "[r]": {
+                    "editor.formatOnSave": true,
+                    "editor.defaultFormatter": "Posit.air-vscode"
+                },
+                "[quarto]": {
+                    "editor.formatOnSave": true,
+                    "editor.defaultFormatter": "quarto.quarto"
+                }
+            }
+        }
+    },
+    "postCreateCommand": "bash .devcontainer/post-create.sh"
+}
