@@ -1,0 +1,308 @@
+---
+title: "Differential gene expression (bulk RNA-seq)"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+editor_options:
+  markdown:
+    wrap: 72
+---
+
+# 3. Differential gene expression (bulk RNA-seq)
+
+**Question:** which genes change their expression in the brain of people with Alzheimer's disease (AD)?
+
+**Study:** *Heterogeneity in neurodegenerative disease*\
+**GEO Accession:** [GSE95587](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE95587)\
+**Description:**\
+- RNA from fusiform gyrus of Alzheimer's or Neurologically Normal post-mortem tissue.
+- 84 AD and 33 neurologically normal controls.
+
+**Why this study:** TCGA only covers cancer and GTEx has no AD group, so we need an SRA study with patients and controls. The fusiform gyrus is in the temporal lobe, which AD affects.
+
+```{r setup, message=FALSE, warning=FALSE}
+suppressPackageStartupMessages({
+  library(recount3)
+  library(edgeR)
+  library(ggplot2)
+})
+
+RES <- file.path("results", "bulk")
+PROC <- file.path("data", "processed")
+
+dir.create(RES, showWarnings = FALSE, recursive = TRUE)
+```
+
+## 3.1 Download
+
+```{r download, message=FALSE, warning=FALSE}
+projects <- available_projects()
+proj_info <- subset(
+  projects,
+  project == "SRP100948" & project_type == "data_sources"
+)
+stopifnot(nrow(proj_info) == 1)
+
+rse <- create_rse(proj_info)
+rse <- expand_sra_attributes(rse)
+rse
+```
+
+recount3 stores **base-pair coverage sums**, not read counts. edgeR needs read counts, so we convert with `compute_read_counts()`.
+
+```{r counts}
+counts <- compute_read_counts(rse)
+meta <- as.data.frame(colData(rse))
+attrs <- grep("^sra_attribute\\.", colnames(meta), value = TRUE)
+print(attrs)
+
+for (a in attrs) {
+  cat("\n--", a, "\n")
+  print(head(sort(table(meta[[a]]), decreasing = TRUE), 6))
+}
+```
+
+## 3.2 Sample annotation
+
+```{r annotation}
+# One column per biological sample (sum runs if a sample was sequenced in several runs)
+id <- meta$sra.sample_acc
+counts <- t(rowsum(t(counts), group = id))
+meta <- meta[match(colnames(counts), id), ]
+
+find_attr <- function(pattern) {
+  hit <- grep(pattern, attrs, value = TRUE, ignore.case = TRUE)
+  if (length(hit)) hit[1] else NA
+}
+
+dx_col <- find_attr("diagnos|disease|condition")
+if (is.na(dx_col)) {
+  stop("No diagnosis column found: choose one from the list above and set dx_col")
+}
+
+dx <- meta[[dx_col]]
+group <- rep(NA_character_, length(dx))
+group[grepl("alzheimer|^AD$", dx, ignore.case = TRUE)] <- "AD"
+group[grepl("control|normal", dx, ignore.case = TRUE)] <- "Control"
+
+print(table(dx, group, useNA = "ifany"))
+stopifnot(
+  sum(group == "AD", na.rm = TRUE) > 1,
+  sum(group == "Control", na.rm = TRUE) > 1
+)
+
+keep <- !is.na(group)
+counts <- counts[, keep]
+meta <- meta[keep, ]
+group <- factor(group[keep], levels = c("Control", "AD"))
+table(group)
+```
+
+## 3.3 Gene filtering and normalisation
+
+`filterByExpr` removes genes with too few reads to test. TMM normalisation corrects for library size and composition.
+
+```{r filtering}
+genes <- as.data.frame(rowData(rse))[
+  rownames(counts),
+  c("gene_id", "gene_name", "gene_type")
+]
+
+y <- DGEList(counts = counts, genes = genes)
+y <- y[filterByExpr(y, group = group), , keep.lib.sizes = FALSE]
+y <- normLibSizes(y)
+
+cat(nrow(y), "genes kept out of", nrow(counts), "\n")
+logcpm <- cpm(y, log = TRUE)
+```
+
+## 3.4 Covariates
+
+Sex and age can affect expression. Therefore, we should account for that in the model.
+
+```{r covariates}
+sex <- factor(tolower(meta[[find_attr("sex|gender")]]))
+age <- as.numeric(gsub("[^0-9.]", "", meta[[find_attr("age")]]))
+
+covars <- data.frame(
+  sex = sex,
+  age = age,
+  group = group,
+  row.names = colnames(y)
+)
+
+table(covars$sex, covars$group)
+```
+
+## 3.5 Sample structure (quality check)
+
+```{r mds, fig.width=7, fig.height=5}
+mds <- plotMDS(y, plot = FALSE, top = 500)
+df <- data.frame(
+  dim1 = mds$x,
+  dim2 = mds$y,
+  group = group,
+  sex = covars$sex
+)
+
+p <- ggplot(df, aes(dim1, dim2, colour = group, shape = sex)) +
+  geom_point(size = 2) +
+  theme_bw() +
+  labs(title = "MDS of the 500 most variable genes")
+
+ggsave(file.path(RES, "mds.png"), p, width = 7, height = 5)
+p
+```
+
+## 3.6 Model and test
+
+We fit a negative binomial model per gene, `expression ~ sex (+ age) + group`, and use the quasi-likelihood F-test, which controls false positives better than the likelihood ratio test. P values are corrected with Benjamini-Hochberg (FDR).
+
+```{r differential-expression, fig.width=8, fig.height=6}
+design <- model.matrix(~., data = covars)
+y <- estimateDisp(y, design)
+plotBCV(y)
+
+fit <- glmQLFit(y, design)
+res <- glmQLFTest(fit, coef = "groupAD")
+de <- topTags(res, n = Inf)$table
+
+FDR <- 0.05
+LFC <- log2(1.5)
+de$status <- "not significant"
+de$status[de$FDR < FDR & de$logFC > LFC] <- "up in AD"
+de$status[de$FDR < FDR & de$logFC < -LFC] <- "down in AD"
+table(de$status)
+```
+
+**Thresholds:** FDR < 0.05 and at least a 1.5-fold change. Changes in bulk brain tissue are diluted by the mix of cell types, so a 2-fold cut would be very strict.
+
+## 3.7 Plots
+
+```{r volcano, fig.width=8, fig.height=6}
+cols <- c(
+  "up in AD" = "firebrick",
+  "down in AD" = "steelblue",
+  "not significant" = "grey75"
+)
+top <- head(de[de$status != "not significant", ], 20)
+
+p <- ggplot(de, aes(logFC, -log10(FDR), colour = status)) +
+  geom_point(size = 0.7) +
+  scale_colour_manual(values = cols) +
+  theme_bw() +
+  geom_vline(xintercept = c(-LFC, LFC), linetype = 2) +
+  geom_hline(yintercept = -log10(FDR), linetype = 2) +
+  geom_text(
+    data = top,
+    aes(label = gene_name),
+    size = 3,
+    colour = "black",
+    vjust = -0.6,
+    check_overlap = TRUE
+  ) +
+  labs(
+    title = "AD vs control, fusiform gyrus",
+    x = "log2 fold change"
+  )
+
+ggsave(file.path(RES, "volcano.png"), p, width = 8, height = 6)
+p
+```
+
+```{r heatmap}
+n_top <- min(40, sum(de$status != "not significant"))
+if (n_top > 1) {
+  ids <- head(rownames(de)[de$status != "not significant"], n_top)
+  m <- t(scale(t(logcpm[ids, order(group)])))
+  rownames(m) <- y$genes[ids, "gene_name"]
+  side <- c("grey60", "firebrick")[as.integer(sort(group))]
+
+  out_png <- file.path(RES, "heatmap_top_genes.png")
+  png(
+    out_png,
+    width = 1400,
+    height = 1200,
+    res = 150
+  )
+  heatmap(
+    m,
+    Colv = NA,
+    scale = "none",
+    ColSideColors = side,
+    labCol = NA,
+    col = hcl.colors(50, "Blue-Red 3"),
+    main = "Top DE genes (grey: control, red: AD)"
+  )
+  dev.off()
+
+  knitr::include_graphics(out_png)
+}
+```
+
+## 3.8 Link to the GWAS
+
+Are the genes near the `trait_2` signal (APOE region) differentially expressed? *COBL* is near the suggestive chromosome 7 signal.
+
+```{r gwas-genes}
+gwas_genes <- c("APOE", "APOC1", "NECTIN2", "TOMM40", "COBL")
+de[
+  de$gene_name %in% gwas_genes,
+  c("gene_name", "logFC", "logCPM", "PValue", "FDR", "status")
+]
+```
+
+A GWAS variant does not have to change the *amount* of a gene's mRNA: APOE e4, for example, changes the protein sequence. A negative result here does not contradict the GWAS.
+
+## 3.9 Cell composition check
+
+AD brains lose neurons and gain reactive glia. Bulk data mixes these cells, so part of the "differential expression" can reflect a change in cell proportions.
+
+```{r cell-markers}
+markers <- c(
+  neuron = "RBFOX3",
+  neuron = "SYT1",
+  astrocyte = "GFAP",
+  astrocyte = "AQP4",
+  microglia = "AIF1",
+  microglia = "CD68",
+  oligodendrocyte = "MBP"
+)
+
+tab <- de[
+  match(markers, de$gene_name),
+  c("gene_name", "logFC", "FDR")
+]
+cbind(cell_type = names(markers), tab)
+```
+
+## 3.10 Save results for the PPI analysis
+
+```{r save-results}
+write.table(
+  de,
+  file.path(RES, "DE_all.tsv"),
+  sep = "\t",
+  quote = FALSE,
+  row.names = FALSE
+)
+
+sig <- de[de$status != "not significant", ]
+write.table(
+  sig,
+  file.path(RES, "DE_significant.tsv"),
+  sep = "\t",
+  quote = FALSE,
+  row.names = FALSE
+)
+
+cat(nrow(sig), "significant genes saved\n")
+sessionInfo()
+```
+
+## 3.11 Discussion points
+
+- The two groups were adjusted for sex (and age when available). Unmeasured factors such as post-mortem delay or RNA quality can still confound.
+- Associations are in the end-stage tissue. They cannot show whether a change causes AD or follows from it.
+- The main limitation is the unbalanced groups (84 vs 33). Replication in an independent cohort would be needed.
