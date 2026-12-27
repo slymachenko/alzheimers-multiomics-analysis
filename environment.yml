@@ -5,12 +5,16 @@ channels:
   - nodefaults
 dependencies:
   # Python
-  - python=3.11
+  - python=3.13
   - ipykernel
   - numpy
   - pandas
   - scipy
   - matplotlib
   - requests
+  # Single-cell
+  - scanpy=1.13.1
+  - python-igraph
+  - scikit-misc
   # Tools
   - plink2
