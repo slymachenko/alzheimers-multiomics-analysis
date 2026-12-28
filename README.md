@@ -14,8 +14,8 @@ conda activate alzheimers
 ## Structure
 
 ```bash
-data/raw/{gwas,bulk,scrna}     # original files, never edited
-data/processed/                # cleaned or filtered files
-notebooks/                     # one notebook per step
-results/{gwas,bulk,scrna,ppi}  # figures and tables
+data/raw/{gwas,bulk,scrna,ppi}  # original files, never edited
+data/processed/                 # cleaned or filtered files
+notebooks/                      # one notebook per step
+results/{gwas,bulk,scrna,ppi}   # figures and tables
 ```

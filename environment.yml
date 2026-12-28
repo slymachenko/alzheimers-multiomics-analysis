@@ -16,5 +16,8 @@ dependencies:
   - scanpy=1.13.1
   - python-igraph
   - scikit-misc
+  # Protein network
+  - networkx
+  - gprofiler-official
   # Tools
   - plink2
