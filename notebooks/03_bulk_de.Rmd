@@ -119,20 +119,32 @@ logcpm <- cpm(y, log = TRUE)
 
 ## 3.4 Covariates
 
-Sex and age can affect expression. Therefore, we should account for that in the model.
+Sex and age can affect expression, and so can RNA quality: degraded RNA (low RIN, RNA integrity number)
+changes which transcripts are measured. The post-mortem interval (PMI, time between death and freezing the
+tissue) can also matter. We account for all four in the model.
 
 ```{r covariates}
 sex <- factor(tolower(meta[[find_attr("sex|gender")]]))
 age <- as.numeric(gsub("[^0-9.]", "", meta[[find_attr("age")]]))
 
+rin <- as.numeric(meta[[find_attr("rin_score")]])
+stopifnot("sex, age or RIN has missing values" = !anyNA(sex), !anyNA(age), !anyNA(rin))
+
+pmi <- suppressWarnings(as.numeric(meta[[find_attr("post_mortem_interval")]]))
+cat("Samples with missing PMI:", sum(is.na(pmi)), "\n")
+pmi[is.na(pmi)] <- median(pmi, na.rm = TRUE) # keep every sample
+
 covars <- data.frame(
   sex = sex,
   age = age,
+  rin = rin,
+  pmi = pmi,
   group = group,
   row.names = colnames(y)
 )
 
 table(covars$sex, covars$group)
+aggregate(cbind(age, rin, pmi) ~ group, data = covars, FUN = median)
 ```
 
 ## 3.5 Sample structure (quality check)
@@ -157,7 +169,7 @@ p
 
 ## 3.6 Model and test
 
-We fit a negative binomial model per gene, `expression ~ sex (+ age) + group`, and use the quasi-likelihood F-test, which controls false positives better than the likelihood ratio test. P values are corrected with Benjamini-Hochberg (FDR).
+We fit a negative binomial model per gene, `expression ~ sex + age + RIN + PMI + group`, and use the quasi-likelihood F-test, which controls false positives better than the likelihood ratio test. P values are corrected with Benjamini-Hochberg (FDR).
 
 ```{r differential-expression, fig.width=8, fig.height=6}
 design <- model.matrix(~., data = covars)
@@ -177,6 +189,32 @@ table(de$status)
 ```
 
 **Thresholds:** FDR < 0.05 and at least a 1.5-fold change. Changes in bulk brain tissue are diluted by the mix of cell types, so a 2-fold cut would be very strict.
+
+### Effect of adjusting for RIN and PMI
+
+We refit the model without RIN and PMI and compare the two gene lists.
+
+```{r quality-comparison}
+design0 <- model.matrix(~ sex + age + group, data = covars)
+y0 <- estimateDisp(y, design0)
+fit0 <- glmQLFit(y0, design0)
+de0 <- topTags(glmQLFTest(fit0, coef = "groupAD"), n = Inf)$table
+de0 <- de0[rownames(de), ]
+
+status0 <- ifelse(de0$FDR < FDR & de0$logFC > LFC, "up in AD",
+  ifelse(de0$FDR < FDR & de0$logFC < -LFC, "down in AD", "not significant")
+)
+table(sex_age_only = status0, with_RIN_PMI = de$status)
+
+cobl <- which(de$gene_name == "COBL")
+data.frame(
+  model = c("sex + age", "sex + age + RIN + PMI"),
+  logFC = c(de0$logFC[cobl], de$logFC[cobl]),
+  FDR = c(de0$FDR[cobl], de$FDR[cobl])
+)
+```
+
+Adding RIN and PMI reduced the significant genes from 1625 to 1304. Only 925 genes are significant in both models: 700 dropped out and 379 entered. Median RIN was lower in AD (6.6 vs 7.2) and median PMI was the same (2.75), so RNA quality is the more likely source of the difference. *COBL* remains significant by FDR, but its fold change fell from 1.60 to 1.41, below our 1.5-fold threshold. We therefore use the adjusted model for all later steps.
 
 ## 3.7 Plots
 
@@ -219,25 +257,21 @@ if (n_top > 1) {
   rownames(m) <- y$genes[ids, "gene_name"]
   side <- c("grey60", "firebrick")[as.integer(sort(group))]
 
-  out_png <- file.path(RES, "heatmap_top_genes.png")
-  png(
-    out_png,
-    width = 1400,
-    height = 1200,
-    res = 150
-  )
-  heatmap(
-    m,
-    Colv = NA,
-    scale = "none",
-    ColSideColors = side,
-    labCol = NA,
-    col = hcl.colors(50, "Blue-Red 3"),
-    main = "Top DE genes (grey: control, red: AD)"
-  )
+  draw_heatmap <- function() {
+    heatmap(
+      m,
+      Colv = NA,
+      scale = "none",
+      ColSideColors = side,
+      labCol = NA,
+      col = hcl.colors(50, "Blue-Red 3"),
+      main = "Top DE genes (grey: control, red: AD)"
+    )
+  }
+  png(file.path(RES, "heatmap_top_genes.png"), width = 1400, height = 1200, res = 150)
+  draw_heatmap()
   dev.off()
-
-  knitr::include_graphics(out_png)
+  draw_heatmap()
 }
 ```
 
@@ -303,6 +337,7 @@ sessionInfo()
 
 ## 3.11 Discussion points
 
-- The two groups were adjusted for sex (and age when available). Unmeasured factors such as post-mortem delay or RNA quality can still confound.
+- The model adjusts for sex, age, RNA quality (RIN) and post-mortem interval (PMI). Missing PMI values, if any, are replaced by the median. Unmeasured factors can still confound.
+- RIN and PMI are included as linear effects, which may not remove all of their influence. If the disease itself lowers RNA quality, adjusting for RIN can also remove some real signal.
 - Associations are in the end-stage tissue. They cannot show whether a change causes AD or follows from it.
 - The main limitation is the unbalanced groups (84 vs 33). Replication in an independent cohort would be needed.
